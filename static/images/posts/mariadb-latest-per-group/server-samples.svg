@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="600" height="240" viewBox="0 0 600 240" role="img" aria-labelledby="title desc">
+  <title id="title">세 서버에서 마지막으로 받은 CPU 사용률</title>
+  <desc id="desc">A의 마지막 기록은 10시 3분 42퍼센트, B는 10시 1분 18퍼센트다. C는 기록이 없다.</desc>
+  <style>text{font:22px system-ui,'Malgun Gothic',sans-serif;fill:#ebeff4}.head{fill:#b8c4d2;font-size:19px}.hit{fill:#a2e9d8;font-weight:700}</style>
+  <rect width="600" height="240" rx="16" fill="#20252b"/>
+  <path d="M22 58H578 M22 114H578 M22 172H578" stroke="#4b5662"/>
+  <text class="head" x="26" y="38">서버</text><text class="head" x="119" y="38">최근 수집 시각</text><text class="head" x="435" y="38">마지막 측정값</text>
+  <text x="34" y="95">A</text><text x="119" y="95">10:00 · 10:01 · … · 10:03</text><text class="hit" x="445" y="95">42%</text>
+  <text x="34" y="153">B</text><text x="119" y="153">10:00 · 10:01</text><text class="hit" x="445" y="153">18%</text>
+  <text x="34" y="211">C</text><text x="119" y="211">—</text><text x="445" y="211">측정 전</text>
+</svg>
