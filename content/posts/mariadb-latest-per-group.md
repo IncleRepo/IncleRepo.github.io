@@ -34,14 +34,12 @@ WHERE s.metric_name = 'cpu.percent'
 ORDER BY s.host_name;
 ```
 
-*측정 이력 예시 · A의 CPU 지표(`stream_id = 17`)에서 두 건 발췌*
-
 | stream_id | sampled_at | value (%) |
 | ---: | --- | ---: |
 | 17 | 10:01 | 36 |
 | 17 | 10:03 | 42 |
 
-괄호 안의 `MAX(h.sampled_at)`부터 보면 흐름이 보인다. 지금 읽고 있는 `s.id`가 A의 CPU 지표라면 이 식의 답은 10시 3분이다. 바깥 조회는 같은 지표의 10시 3분 기록에서 42%를 가져온다. C처럼 측정 기록이 없으면 `LEFT JOIN` 덕분에 서버 이름은 남고 측정값만 빈다.
+표에서 17번은 A의 CPU 지표다. 이 지표의 마지막 수집 시각을 `MAX(h.sampled_at)`로 구하면 10시 3분이고, 바깥 조회는 그 시각의 기록에서 42%를 가져온다. C처럼 측정 기록이 없으면 `LEFT JOIN` 덕분에 서버 이름은 남고 측정값만 빈다.
 
 여기서 최신 시각을 구하는 조회는 바깥 행의 `s.id`를 받아 쓴다. 이런 조회를 **상관 서브쿼리**라고 한다. 측정 이력에는 `(stream_id, sampled_at)` 순서의 고유 인덱스가 있어 지표 하나의 기록은 시간순으로 모여 있다.
 
@@ -74,13 +72,11 @@ ORDER BY s.host_name;
 차이를 확인하려고 최신 시각을 구하는 서브쿼리만 떼어 냈다. `MAX()`와 인덱스는 그대로 두고, 바깥에서 받던 지표 ID만 숫자로 고정했다. A의 CPU 지표가 17번이라면 다음과 같다.
 
 ```sql
-EXPLAIN
+ANALYZE FORMAT=JSON
 SELECT MAX(sampled_at)
 FROM metric_point
 WHERE stream_id = 17;
 ```
-
-*단일 지표로 고정한 로컬 실험 · ANALYZE FORMAT=JSON 발췌*
 
 ```json
 {
