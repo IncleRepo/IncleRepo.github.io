@@ -49,9 +49,7 @@ ORDER BY s.host_name;
 
 로컬 실험에서는 서버 다섯 대가 30일 동안 1분마다 측정값을 하나씩 보낸 상황을 재현했다. 서버 한 대에 43,200건, 모두 합하면 216,000건이다. 먼저 `EXPLAIN`으로 계획을 보니 최신 시각을 구하는 서브쿼리는 복합 인덱스의 첫 열로 해당 서버의 기록을 찾고 있었다. 그런데 예상 조회량은 한 번에 18,696행이었다.
 
-*변경 전 로컬 실험의 EXPLAIN · 테이블 별칭은 본문 예시에 맞춰 표기*
-
-| select_type | table | type | key | rows (예상) |
+| select_type | table (예시 별칭) | type | key | rows (예상) |
 | --- | --- | --- | --- | ---: |
 | PRIMARY | s | index | PRIMARY | 5 |
 | PRIMARY | p | eq_ref | PRIMARY | 1 |
