@@ -14,24 +14,29 @@ tags = ['MariaDB', '복합 인덱스', '실행 계획', '쿼리 최적화']
 
 ## 화면에 필요한 건 서버마다 마지막 측정값 하나다
 
-아래는 가상의 서버 세 대가 CPU 사용률을 보내는 예다. A에서는 10시 3분에 마지막 값이 들어왔고, B에서는 10시 1분 뒤로 소식이 없다. 화면에는 각 서버가 마지막으로 보낸 값을 표시하고, 아직 기록이 없는 C도 목록에 남긴다.
+서버 A의 마지막 CPU 사용률은 10시 3분에 들어온 42%다. B는 10시 1분에 18%를 보낸 뒤로 새 기록이 없다. 두 값을 한 화면에 보여 주려면 서버마다 마지막으로 측정한 시각을 따로 찾아야 한다. 아직 측정값이 없는 C도 목록에는 남아야 한다.
 
 ![가상의 서버 A와 B에서 마지막으로 받은 CPU 사용률은 각각 42%와 18%다. 기록이 없는 C는 측정 전으로 표시한다.](/images/posts/mariadb-latest-per-group/server-samples.svg "서버마다 마지막으로 값이 들어온 시각은 다를 수 있다.")
 
-조회는 두 단계였다. 먼저 서버별로 가장 최근 수집 시각을 구하고, 그 시각의 기록에서 CPU 사용률을 가져온다. 아래 SQL에는 시간이 오래 걸렸던 **첫 단계**만 남겼다. 설명에 쓸 서버 목록과 테이블도 새로 구성했다.
+CPU 사용률과 메모리 사용률을 따로 수집한다면, 같은 서버에도 지표가 여러 개 등록된다. 서버와 지표의 조합을 `metric_stream`에 하나씩 등록하고, 측정할 때마다 `metric_point`에 시각과 값을 한 건씩 쌓는 구조를 생각해 보자. CPU 현황을 볼 때는 CPU 지표만 골라 각각의 마지막 측정값을 가져온다.
 
 ```sql
-WITH targets AS (
-    SELECT 'A' AS name UNION ALL SELECT 'B' UNION ALL SELECT 'C'
-)
-SELECT t.name,
-       (SELECT MAX(m.seen_at)
-        FROM sample_log AS m
-        WHERE m.source = t.name) AS last_seen
-FROM targets AS t;
+SELECT s.host_name, p.sampled_at, p.value AS cpu_percent
+FROM metric_stream AS s
+LEFT JOIN metric_point AS p
+  ON p.stream_id = s.id
+ AND p.sampled_at = (
+     SELECT MAX(h.sampled_at)
+     FROM metric_point AS h
+     WHERE h.stream_id = s.id
+ )
+WHERE s.metric_name = 'cpu.percent'
+ORDER BY s.host_name;
 ```
 
-괄호 안의 조회는 바깥에서 읽은 `t.name`을 사용한다. 바깥 행이 A면 A의 최신 시각을, B면 B의 최신 시각을 구한다. 이렇게 바깥 행의 값을 가져다 쓰는 조회를 **상관 서브쿼리**라고 한다. 예제의 인덱스는 `(source, seen_at)` 순서다.
+괄호 안의 `MAX(h.sampled_at)`부터 보면 흐름이 보인다. 지금 읽고 있는 `s.id`가 A의 CPU 지표라면 이 식의 답은 10시 3분이다. 바깥 조회는 같은 지표의 10시 3분 기록에서 42%를 가져온다. C처럼 측정 기록이 없으면 `LEFT JOIN` 덕분에 서버 이름은 남고 측정값만 빈다.
+
+여기서 최신 시각을 구하는 조회는 바깥 행의 `s.id`를 받아 쓴다. 이런 조회를 **상관 서브쿼리**라고 한다. 측정 이력에는 `(stream_id, sampled_at)` 순서의 고유 인덱스가 있어 지표 하나의 기록은 시간순으로 모여 있다.
 
 ## 인덱스를 쓰면서 어디까지 읽었을까
 
@@ -53,13 +58,13 @@ FROM targets AS t;
 
 ## 서버 하나를 지정하자 같은 MAX()가 다르게 실행됐다
 
-차이를 확인하려고 서브쿼리만 떼어 냈다. `MAX()`와 인덱스는 그대로 두고, 바깥에서 받던 서버 이름 자리에 'A'를 직접 넣었다.
+차이를 확인하려고 최신 시각을 구하는 서브쿼리만 떼어 냈다. `MAX()`와 인덱스는 그대로 두고, 바깥에서 받던 지표 ID만 숫자로 고정했다. A의 CPU 지표가 17번이라면 다음과 같다.
 
 ```sql
 EXPLAIN
-SELECT MAX(seen_at)
-FROM sample_log
-WHERE source = 'A';
+SELECT MAX(sampled_at)
+FROM metric_point
+WHERE stream_id = 17;
 ```
 
 로컬 실험에서 서버를 하나로 고정하자 실행계획에 `Select tables optimized away`가 나왔다. 여기서는 MariaDB가 최적화 단계에서 이미 최댓값을 구해, 실행 단계에서 이력을 읽으며 집계할 필요가 없어졌다는 뜻이다.
@@ -70,19 +75,19 @@ WHERE source = 'A';
 
 여기서 *prefix parts*는 복합 인덱스에서 **최댓값을 구할 열보다 앞에 놓인 열들**이다. 문서에 나온 예를 보면 뜻이 분명해진다. 인덱스가 `(a, b, c)` 순서라면 `MAX(c)`를 구할 때 `WHERE a=const AND b=const`로 앞의 두 열을 모두 고정한다. 그래야 인덱스에서 살펴볼 구간이 하나로 좁혀지고, 그 구간의 맨 끝에 있는 `c`가 곧 답이다.
 
-예제의 인덱스 `(source, seen_at)`에서 수집 시각 앞에 놓인 열은 `source` 하나다. `WHERE source = 'A'`로 고정하면 A의 기록이 끝나는 위치를 바로 찾을 수 있다. 그곳의 시각이 10시 3분이라면 MariaDB는 `MAX(seen_at)`을 그 시각으로 대체한다.
+인덱스 `(stream_id, sampled_at)`에서 수집 시각 앞에 놓인 열은 `stream_id` 하나다. `WHERE stream_id = 17`이면 어느 구간의 끝을 찾아갈지 미리 정해진다. 그곳에 있는 시각이 10시 3분이라면 MariaDB는 `MAX(sampled_at)`을 그 시각으로 대체한다.
 
-원래 조건인 `WHERE m.source = t.name`에서는 서버 이름을 **바깥 행을 읽을 때** 받는다. A를 처리하는 동안에는 이름이 고정돼 있지만 다음 행은 B다. A에서 구한 10시 3분을 집계식 자리에 미리 넣어 두면 B의 답까지 10시 3분이 된다. 이 경우 MariaDB는 실행 중에 서버별 인덱스 구간을 찾았고, 이번 실행계획에서는 그 구간의 기록을 모두 읽어 최댓값을 계산했다.
+원래 조건인 `WHERE h.stream_id = s.id`에서는 지표 ID를 **바깥 행을 읽을 때** 받는다. A의 CPU 지표를 읽는 동안에는 ID가 17로 고정돼 있지만, B로 넘어가면 다른 지표의 최신 시각이 필요하다. A에서 구한 10시 3분을 쿼리 전체의 답으로 쓸 수 없는 이유다. 이번 실행계획에서 MariaDB는 실행 중에 각 지표의 인덱스 구간을 찾고, 그 안의 기록을 모두 읽어 최댓값을 계산했다.
 
 ## 최신순으로 한 건만 읽으면 어떨까
 
-서버 이름은 목록에서 그대로 받되, 최신 시각을 찾는 방법을 바꿔 봤다. `MAX()`로 수집 시각을 집계하던 자리에 다음 서브쿼리를 넣었다.
+지표 ID는 그대로 바깥 조회에서 받되, 최신 시각을 찾는 방법을 바꿔 봤다. `MAX()`로 수집 시각을 집계하던 자리에 다음 서브쿼리를 넣었다.
 
 ```sql
-SELECT m.seen_at
-FROM sample_log AS m
-WHERE m.source = t.name
-ORDER BY m.seen_at DESC
+SELECT h.sampled_at
+FROM metric_point AS h
+WHERE h.stream_id = s.id
+ORDER BY h.sampled_at DESC
 LIMIT 1
 ```
 
