@@ -64,11 +64,17 @@ FROM revision
 WHERE doc_id = 3;
 ```
 
-이 조건에 해당하는 로컬 실험에서 실행계획에는 `Select tables optimized away`가 찍혔다. 여기서는 MariaDB가 **최적화 단계에서 인덱스로 최댓값을 찾아 집계식을 그 값으로 바꿨다**는 뜻이다. 예컨대 3번 문서의 마지막 판이 7판이라면 이미 답이 7이다. 실행 단계에서 개정 이력을 읽으며 최댓값을 계산할 일이 사라진다.
+로컬 실험에서 번호를 상수로 고정하자 실행계획에 `Select tables optimized away`가 나왔다. 여기서는 MariaDB가 최적화 단계에서 이미 최댓값을 구해, 실행 단계에서 이력을 읽으며 집계할 필요가 없어졌다는 뜻이다.
 
-두 조회의 차이는 **어느 문서의 마지막 번호를 찾아야 하는지 언제 아느냐**에 있다. `doc_id = 3`이라면 복합 인덱스의 첫 열이 상수로 고정된다. MariaDB는 3번 문서 구간의 끝에서 두 번째 열인 `edition`의 최댓값을 구할 수 있다. 단일 테이블에서 `GROUP BY` 없이 인덱스 열에 `MAX()`를 적용할 때 쓰는 최적화다.
+[MariaDB 공식 문서](https://mariadb.com/docs/server/ha-and-performance/optimization-and-tuning/query-optimizer/minmax-optimization#minmax-optimization-without-group-by)는 `GROUP BY` 없이 한 테이블에서 최댓값을 구할 때, 인덱스를 한 번만 찾아도 되는 조건 중 하나를 이렇게 설명한다.
 
-원래 조건은 `doc_id = d.id`였다. 서브쿼리를 한 번 실행할 때는 문서 번호가 정해져 있지만, 바깥 조회가 다음 문서로 넘어가면 필요한 답도 달라진다. 따라서 **쿼리를 실행하기 전에 집계식 자리에 값 하나를 넣어 두는 방식**은 쓸 수 없다. 이 실험에서 MariaDB가 선택한 계획은 실행 중에 인덱스로 문서 구간을 찾고, 그 구간을 읽으며 최댓값을 계산하는 것이었다.
+> “… with a constant for all prefix parts of the key before the argument to MIN()/MAX().”
+
+여기서 *prefix parts*는 복합 인덱스에서 **최댓값을 구할 열보다 앞에 놓인 열들**이다. 문서에 나온 예를 보면 뜻이 분명해진다. 인덱스가 `(a, b, c)` 순서라면 `MAX(c)`를 구할 때 `WHERE a=const AND b=const`로 앞의 두 열을 모두 고정한다. 그래야 인덱스에서 살펴볼 구간이 하나로 좁혀지고, 그 구간의 맨 끝에 있는 `c`가 곧 답이다.
+
+우리 예제의 인덱스는 `(doc_id, edition)`이다. `edition` 앞에는 `doc_id` 하나뿐이므로 `WHERE doc_id = 3`이면 3번 문서 구간의 끝을 바로 찾을 수 있다. 그곳에 7판이 있다면 MariaDB는 `MAX(edition)`을 미리 구한 값 `7`로 대체한다.
+
+원래 쿼리의 `WHERE doc_id = d.id`에서는 그 번호를 **바깥 행을 읽을 때** 받는다. 3번 문서를 처리하는 동안에는 번호가 고정돼 있어도 다음 행이 4번 문서라면 최댓값을 새로 구해야 한다. 전체 조회에 쓸 답 하나를 미리 넣어 둘 수 없는 이유다. 이번 실행계획에서 MariaDB는 그때그때 문서 번호로 인덱스 구간을 찾았고, 그 안의 개정 이력을 모두 읽어 최댓값을 계산했다.
 
 ## 최신순으로 한 건만 읽으면 어떨까
 
